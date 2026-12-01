@@ -210,6 +210,7 @@ void ABaseMonster::OnMonsterDataLoaded(FPrimaryAssetId MonsterAssetId, float Lev
 	if (IsValid(MonsterData) == false)
 	{
 		UE_LOG(LogTemp, Warning, TEXT("ABaseMonster::InitMonsterData - MonsterData is Not Valid!"));
+		return;
 	}
 
 
@@ -283,7 +284,7 @@ void ABaseMonster::InitAttributes(float Level)
 	if (MonsterRow)
 	{
 		
-		AttributeSet->SetLevel(1.f);
+		AttributeSet->SetLevel(Level);
 		AttributeSet->SetMaxLevel(MonsterRow->BaseMaxLevel);
 		AttributeSet->SetXP(0.f);
 		FRealCurve* MaxHealth = MonsterData->MonsterCurveTable->FindCurve(FName("MaxHealth"), TEXT("MonsterCurve"));
