@@ -123,37 +123,187 @@ void UER_NeutralSpawnSubsystem::FirstSpawnNeutral()
     if (!bIsInitialized)
         return;
 
-    for (auto& Pair : NeutralSpawnMap)
+    for (int32 WaveIdx = 0; WaveIdx < Waves.Num(); ++WaveIdx)
     {
-        FNeutralInfo& Info = Pair.Value;
+        const float Delay = Waves[WaveIdx].SpawnDelay;
 
-        if (Info.bIsSpawned)
+        // 0초전에 스폰된 몬스터만 활성화
+        if (Delay <= 0.f)
         {
+            ActivateWave(WaveIdx);
             continue;
         }
 
-        if (Info.InitialSpawnDelay <= 0.0f)
+        // 그 이후 스폰 예약
+        const float PreSpawnTime = Delay - PreSpawnLeadTime;
+        if (PreSpawnTime <= 0.f)
         {
-            SpawnMonsterInternal(Info, Pair.Key);
+            PreSpawnWave(WaveIdx);
         }
         else
         {
-            const int32 PointIdx = Pair.Key;
-            
-            GetWorld()->GetTimerManager().SetTimer(
-                Info.RespawnTimer,
-                FTimerDelegate::CreateWeakLambda(this, [this, PointIdx]()
-                {
-                    if (FNeutralInfo* DelayedInfo = NeutralSpawnMap.Find(PointIdx))
-                    {
-                        SpawnMonsterInternal(*DelayedInfo, PointIdx);
-                    }
-                }),
-                Info.InitialSpawnDelay,
+            World->GetTimerManager().SetTimer(
+                Waves[WaveIdx].PreSpawnTimer,
+                FTimerDelegate::CreateWeakLambda(this, [this, WaveIdx]() { PreSpawnWave(WaveIdx); }),
+                PreSpawnTime,
                 false
             );
         }
+
+        // Delay시간에 활성화 예약
+        World->GetTimerManager().SetTimer(
+            Waves[WaveIdx].ActivateTimer,
+            FTimerDelegate::CreateWeakLambda(this, [this, WaveIdx]() { ActivateWave(WaveIdx); }),
+            Delay,
+            false
+        );
     }
+}
+
+void UER_NeutralSpawnSubsystem::PreSpawnFirstWave()
+{
+    UWorld* World = GetWorld();
+    if (!World || World->GetNetMode() == NM_Client || !bIsInitialized)
+        return;
+
+    BuildWaves();
+
+    for (int32 WaveIdx = 0; WaveIdx < Waves.Num(); ++WaveIdx)
+    {
+        if (Waves[WaveIdx].SpawnDelay <= 0.f)
+        {
+            PreSpawnWave(WaveIdx);
+        }
+    }
+}
+
+void UER_NeutralSpawnSubsystem::BuildWaves()
+{
+    Waves.Reset();
+
+    for (const auto& Pair : NeutralSpawnMap)
+    {
+        const float Delay = FMath::Max(0.f, Pair.Value.InitialSpawnDelay);
+
+        // 같은 등장 시각의 웨이브가 있으면 찾고, 없으면 새로 생성
+        FNeutralWave* Wave = Waves.FindByPredicate([Delay](const FNeutralWave& W)
+        {
+            return FMath::IsNearlyEqual(W.SpawnDelay, Delay);
+        });
+
+        if (!Wave)
+        {
+            Wave = &Waves.AddDefaulted_GetRef();
+            Wave->SpawnDelay = Delay;
+        }
+
+        Wave->PointIndices.Add(Pair.Key);
+    }
+
+    UE_LOG(LogTemp, Log, TEXT("[NSS] BuildWaves : %d waves"), Waves.Num());
+}
+
+void UER_NeutralSpawnSubsystem::PreSpawnWave(int32 WaveIdx)
+{
+    if (!Waves.IsValidIndex(WaveIdx) || Waves[WaveIdx].bActivated)
+        return;
+
+    FNeutralWave& Wave = Waves[WaveIdx];
+    Wave.PreSpawnQueue.Reset();
+
+    // 아직 몬스터가 없는 지점만 대기열에 추가
+    for (const int32 PointIdx : Wave.PointIndices)
+    {
+        const FNeutralInfo* Info = NeutralSpawnMap.Find(PointIdx);
+        if (Info && !Info->bIsSpawned)
+        {
+            Wave.PreSpawnQueue.Add(PointIdx);
+        }
+    }
+
+    UE_LOG(LogTemp, Log, TEXT("[NSS] PreSpawnWave (Delay %.1f) : %d monsters"), Wave.SpawnDelay, Wave.PreSpawnQueue.Num());
+
+    ProcessPreSpawnQueue(WaveIdx);
+}
+
+void UER_NeutralSpawnSubsystem::ProcessPreSpawnQueue(int32 WaveIdx)
+{
+    if (!Waves.IsValidIndex(WaveIdx))
+        return;
+
+    FNeutralWave& Wave = Waves[WaveIdx];
+
+    // 이번 프레임에는 PreSpawnPerFrame마리만 스폰 요청
+    for (int32 i = 0; i < PreSpawnPerFrame && Wave.PreSpawnQueue.Num() > 0; ++i)
+    {
+        const int32 PointIdx = Wave.PreSpawnQueue.Pop(EAllowShrinking::No);
+        if (FNeutralInfo* Info = NeutralSpawnMap.Find(PointIdx))
+        {
+            SpawnMonsterInternal(*Info, PointIdx, true);
+        }
+    }
+
+    // 남았으면 다음 프레임에 이어서
+    if (Wave.PreSpawnQueue.Num() > 0)
+    {
+        GetWorld()->GetTimerManager().SetTimerForNextTick(
+            FTimerDelegate::CreateWeakLambda(this, [this, WaveIdx]() { ProcessPreSpawnQueue(WaveIdx); })
+        );
+    }
+}
+
+void UER_NeutralSpawnSubsystem::ActivateWave(int32 WaveIdx)
+{
+    if (!Waves.IsValidIndex(WaveIdx) || Waves[WaveIdx].bActivated)
+        return;
+
+    FNeutralWave& Wave = Waves[WaveIdx];
+    Wave.bActivated = true;
+    Wave.PreSpawnQueue.Reset();
+
+    TArray<ABaseMonster*> ActivatedMonsters;
+
+    for (const int32 PointIdx : Wave.PointIndices)
+    {
+        FNeutralInfo* Info = NeutralSpawnMap.Find(PointIdx);
+        if (!Info)
+            continue;
+
+        ABaseMonster* Monster = Info->SpawnedActor.Get();
+        if (Monster && Info->bIsSpawned)
+        {
+            // 대기 중인 몬스터 활성화
+            Monster->SetActivated(true);
+            ActivatedMonsters.Add(Monster);
+        }
+    }
+
+    for (ABaseMonster* Monster : ActivatedMonsters)
+    {
+        Monster->UpdateOverlaps();
+    }
+    for (ABaseMonster* Monster : ActivatedMonsters)
+    {
+        if (UMonsterRangeComponent* RangeComp = Monster->GetMonsterRangeComp())
+        {
+            RangeComp->InitMonsterGroup();
+        }
+    }
+
+    UE_LOG(LogTemp, Log, TEXT("[NSS] ActivateWave (Delay %.1f) : %d monsters"), Wave.SpawnDelay, ActivatedMonsters.Num());
+}
+
+bool UER_NeutralSpawnSubsystem::IsPointWaveActivated(int32 SpawnPointIdx) const
+{
+    for (const FNeutralWave& Wave : Waves)
+    {
+        if (Wave.PointIndices.Contains(SpawnPointIdx))
+        {
+            return Wave.bActivated;
+        }
+    }
+
+    return true;
 }
 
 void UER_NeutralSpawnSubsystem::SetFalsebIsSpawned(const int32 SpawnPointIdx)
@@ -227,7 +377,7 @@ void UER_NeutralSpawnSubsystem::TEMP_NeutralsALLDespawn()
     }
 }
 
-void UER_NeutralSpawnSubsystem::SpawnMonsterInternal(FNeutralInfo& Info, int32 SpawnPointIdx)
+void UER_NeutralSpawnSubsystem::SpawnMonsterInternal(FNeutralInfo& Info, int32 SpawnPointIdx, bool bPreSpawn)
 {
     if (!Info.SpawnPoint.IsValid()) 
     {
@@ -246,14 +396,14 @@ void UER_NeutralSpawnSubsystem::SpawnMonsterInternal(FNeutralInfo& Info, int32 S
             &UER_NeutralSpawnSubsystem::OnMonsterDataLoadedForSpawn,
             SpawnPointIdx,
             MonsterAssetId,
-            SpawnTM
+            SpawnTM,
+            bPreSpawn
         )
     );
 }
 
-void UER_NeutralSpawnSubsystem::OnMonsterDataLoadedForSpawn(int32 SpawnPointIdx, FPrimaryAssetId AssetId, FTransform SpawnTM)
+void UER_NeutralSpawnSubsystem::OnMonsterDataLoadedForSpawn(int32 SpawnPointIdx, FPrimaryAssetId AssetId, FTransform SpawnTM, bool bPreSpawn)
 {
-    // 로드 성공 여부 검사: 에셋을 찾지 못했다면 스폰을 취소합니다 (크래시 방지)
     UObject* LoadedData = UAssetManager::Get().GetPrimaryAssetObject(AssetId);
     if (!LoadedData)
     {
@@ -263,6 +413,12 @@ void UER_NeutralSpawnSubsystem::OnMonsterDataLoadedForSpawn(int32 SpawnPointIdx,
 
     FNeutralInfo* InfoPtr = NeutralSpawnMap.Find(SpawnPointIdx);
     if (!InfoPtr || !InfoPtr->SpawnPoint.IsValid())
+    {
+        return;
+    }
+
+    // 중복 스폰 방지
+    if (InfoPtr->bIsSpawned)
     {
         return;
     }
@@ -287,17 +443,24 @@ void UER_NeutralSpawnSubsystem::OnMonsterDataLoadedForSpawn(int32 SpawnPointIdx,
     AER_GameState* ERGS = GetWorld()->GetGameState<AER_GameState>();
     int32 Phase = (ERGS && ERGS->GetCurrentPhase() > 0) ? ERGS->GetCurrentPhase() : 1;
 
-    // 1. 껍데기만 있는 몬스터의 스폰을 먼저 완료 (BeginPlay, PossessedBy 내부 동작 등을 처리)
+    // 1. 껍데기만 있는 몬스터의 스폰을 먼저 완료 (BeginPlay, PossessedBy 내부 동작 등을 처리) - 대기 상태로 생성됨
     UGameplayStatics::FinishSpawningActor(Spawned, SpawnTM);
 
     // 2. 완전히 정상적인 형태를 갖춘 뒤에 데이터를 꽂아넣기
     Spawned->InitMonsterData(AssetId, Phase);
     Spawned->SetSpawnPoint(SpawnPointIdx);
-    
-    // 3. 몬스터 스폰 완료 후, 범위를 확인하여 그룹을 형성
-    if (UMonsterRangeComponent* RangeComp = Spawned->GetMonsterRangeComp())
+
+    // 3. 웨이브 등장 전 미리 스폰이면 대기 상태로 남김 (활성화와 그룹 생성은 ActivateWave에서)
+    const bool bStayDormant = bPreSpawn && !IsPointWaveActivated(SpawnPointIdx);
+    if (!bStayDormant)
     {
-        RangeComp->InitMonsterGroup();
+        // 리스폰 등은 바로 활성화 후 범위를 확인하여 그룹을 형성
+        Spawned->SetActivated(true);
+        Spawned->UpdateOverlaps();
+        if (UMonsterRangeComponent* RangeComp = Spawned->GetMonsterRangeComp())
+        {
+            RangeComp->InitMonsterGroup();
+        }
     }
 
     InfoPtr->SpawnedActor = Spawned;

@@ -335,6 +335,8 @@ void UER_ObjectSubsystem::SpawnObjectInternal(FObjectInfo& Info)
         AER_GameState* ERGS = World->GetAuthGameMode()->GetGameState<AER_GameState>();
         int32 Phase = (ERGS && ERGS->GetCurrentPhase() > 0) ? ERGS->GetCurrentPhase() : 1;
         BossMonster->InitMonsterData(MonsterAssetId, Phase);
+        // 몬스터는 대기 상태로 스폰되므로 바로 활성화 (보스 미리 스폰은 이후 작업)
+        BossMonster->SetActivated(true);
     }
 
     Info.bIsSpawned = true;

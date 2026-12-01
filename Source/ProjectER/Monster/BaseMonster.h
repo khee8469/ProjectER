@@ -64,6 +64,11 @@ public:
 	void SetIsFirstAttack(bool bIsFirst) { bIsFirstAttack = bIsFirst; }
 	UFUNCTION(BlueprintCallable)
 	void SetAttackCount(uint8 Count) { AttackCount = Count; }
+
+	// 서버에서만 호출
+	UFUNCTION(BlueprintCallable)
+	void SetActivated(bool bNewActivated);
+	bool GetbIsActivated() const { return bIsActivated; }
 	
 protected:
 
@@ -95,6 +100,9 @@ private:
 
 	UFUNCTION()
 	void OnRep_CollisionProfile();
+
+	UFUNCTION()
+	void OnRep_IsActivated();
 
 	// 이벤트 태그
 	UFUNCTION()
@@ -187,6 +195,9 @@ private:
 
 	UPROPERTY(ReplicatedUsing = OnRep_CollisionProfile)
 	FName CollisionProfile;
+
+	UPROPERTY(ReplicatedUsing = OnRep_IsActivated)
+	bool bIsActivated = false;
 
 
 public:

@@ -115,6 +115,7 @@ void ABaseMonster::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ABaseMonster, MonsterId);
 	DOREPLIFETIME(ABaseMonster, MonsterLevel);
 	DOREPLIFETIME(ABaseMonster, CollisionProfile);
+	DOREPLIFETIME(ABaseMonster, bIsActivated);
 }
 
 void ABaseMonster::PossessedBy(AController* newController)
@@ -157,7 +158,9 @@ void ABaseMonster::PossessedBy(AController* newController)
 void ABaseMonster::BeginPlay()
 {
 	Super::BeginPlay();
-	
+
+	OnRep_IsActivated(); // 초기값 false 비활성화용
+
 	if (HasAuthority())
 	{
 		StartLocation = GetActorLocation();
@@ -223,7 +226,8 @@ void ABaseMonster::OnMonsterDataLoaded(FPrimaryAssetId MonsterAssetId, float Lev
 	
 	InitVisuals();
 	InitCollision();
-	if (HasAuthority())
+	// 활성화가 먼저 된 경우 여기서 시작
+	if (HasAuthority() && bIsActivated)
 	{
 		InitStateTree();
 	}
@@ -410,6 +414,29 @@ void ABaseMonster::OnRep_CollisionProfile()
 	{
 		GetCapsuleComponent()->SetCollisionProfileName(CollisionProfile);
 	}
+}
+
+void ABaseMonster::SetActivated(bool bNewActivated)
+{
+	if (HasAuthority() == false || bIsActivated == bNewActivated)
+	{
+		return;
+	}
+
+	bIsActivated = bNewActivated;
+	OnRep_IsActivated();
+
+	// 데이터가 먼저 로드 된 경우 여기서 실행
+	if (bIsActivated && IsValid(MonsterData) && StateTreeComp->IsRunning() == false)
+	{
+		InitStateTree();
+	}
+}
+
+void ABaseMonster::OnRep_IsActivated()
+{
+	GetMesh()->SetVisibility(bIsActivated);
+	//SetActorEnableCollision(bIsActivated);   // LOS에서 게임시작시 몬스터 콜리전을 확인하는 방식이라 그거 부터 고쳐야함
 }
 
 void ABaseMonster::InitHPBar()
@@ -808,6 +835,12 @@ ETeamType ABaseMonster::GetTeamType() const
 
 bool ABaseMonster::IsTargetable() const
 {
+	// 대기 중인 몬스터는 타게팅 불가
+	if (bIsActivated == false)
+	{
+		return false;
+	}
+
 	if (IsValid(ASC))
 	{
 		if (ASC->HasMatchingGameplayTag(MonsterTags.DeathStateTag))

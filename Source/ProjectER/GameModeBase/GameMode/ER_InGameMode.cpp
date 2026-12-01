@@ -725,6 +725,8 @@ void AER_InGameMode::StartGame_Initialize()
 	if (NeutralSS)
 	{
 		NeutralSS->InitializeSpawnPoints(NeutralClass);
+		// 첫 웨이브 미리 스폰
+		NeutralSS->PreSpawnFirstWave();
 	}
 
 	UER_ObjectSubsystem* ObjectSS = GetWorld()->GetSubsystem<UER_ObjectSubsystem>();
